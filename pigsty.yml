@@ -1,0 +1,202 @@
+---
+#==============================================================#
+# File      :   bhn.yml
+# Desc      :   Custom Pigsty configuration for BHN
+# Based on  :   conf/meta.yml
+#==============================================================#
+
+all:
+
+  #==============================================================#
+  # Clusters, Nodes, and Modules
+  #==============================================================#
+  children:
+
+    #----------------------------------------------#
+    # NODES : Centralized Node Management
+    # Aggregates all other groups to ensure base config
+    #----------------------------------------------#
+    nodes:
+      children:
+        infra:
+        etcd:
+        minio:
+        pg-meta:
+      vars:
+        # Common node settings
+        # Data directory for all nodes (if they have /data mounted)
+        node_data: /data
+        
+        # --- File Layout Best Practices ---
+        # Owner should be the user running the service.
+        # Pigsty uses 'postgres' (uid=5432) for PG by default.
+        # We can enforce permissions via Pigsty config.
+
+        # --- Domain Configuration ---
+        admin_ip: 192.168.9.30
+        infra_portal:
+          home         : { domain: h.bhn.pg }
+          grafana      : { domain: g.bhn.pg ,endpoint: "${admin_ip}:3000" }
+          prometheus   : { domain: p.bhn.pg ,endpoint: "${admin_ip}:9090" }
+          alertmanager : { domain: a.bhn.pg ,endpoint: "${admin_ip}:9059" }
+          minio        : { domain: m.bhn.pg ,endpoint: "192.168.9.24:9001" }
+
+        dns_records:
+          - "${admin_ip} h.bhn.pg g.bhn.pg p.bhn.pg a.bhn.pg"
+          - "192.168.9.24 m.bhn.pg"
+
+    #----------------------------------------------#
+    # PGSQL
+    #----------------------------------------------#
+    pg-meta:
+      hosts:
+        192.168.9.30: { pg_seq: 1, pg_role: primary }
+        192.168.9.25: { pg_seq: 2, pg_role: replica, pg_offline_query: true }
+      vars:
+        pg_cluster: pg-meta
+        pg_extensions: [ timescaledb,pg_cron,pgaudit,pg_net,postgis, vector ]
+
+        # Users
+        pg_users:
+          - { name: dbuser_meta ,password: 'D[imon]3Edb.Meta'   ,pgbouncer: true ,roles: [dbrole_admin] }
+          - { name: dbuser_view ,password: 'D[imon]3Edb.Viewer' ,pgbouncer: true ,roles: [dbrole_readonly] }
+
+        # Databases
+        pg_databases:
+          - name: meta
+            baseline: cmdb.sql
+            comment: "pigsty meta database"
+            schemas: [pigsty]
+            extensions: [ timescaledb,pg_cron,pg_stat_statements,pgaudit,pg_net,auto_explain,postgis, vector ]
+
+        pg_hba_rules:
+          - { user: dbuser_view , db: all ,addr: infra ,auth: pwd ,title: 'allow grafana dashboard access cmdb from infra nodes' }
+
+        node_crontab: [ '00 01 * * * postgres /pg/bin/pg-backup full' ]
+
+        # --- High Availability (HA) Settings ---
+        pg_vip_enabled: true
+        pg_vip_address: 192.168.9.100/24
+        pg_vip_interface: ens7
+
+    #----------------------------------------------#
+    # INFRA : https://doc.pgsty.com/infra
+    #----------------------------------------------#
+    infra:
+      hosts:
+        192.168.9.30: { infra_seq: 1 }
+      vars:
+        repo_enabled: false
+
+    #----------------------------------------------#
+    # ETCD : https://doc.pgsty.com/etcd
+    #----------------------------------------------#
+    etcd:
+      hosts:
+        192.168.9.30: { etcd_seq: 1 }
+      vars:
+        etcd_cluster: etcd
+        etcd_safeguard: false
+
+    #----------------------------------------------#
+    # MINIO
+    #----------------------------------------------#
+    minio:
+      hosts:
+        192.168.9.24: { minio_seq: 1 }
+      vars:
+        minio_cluster: minio
+
+    #----------------------------------------------#
+    # DOCKER & APP
+    #----------------------------------------------#
+    app:
+      hosts: { 192.168.9.30: {} }
+      vars:
+        docker_enabled: true
+        app: pgadmin
+        apps:
+          pgadmin:
+            conf:
+              PGADMIN_DEFAULT_EMAIL: admin@pigsty.cc
+              PGADMIN_DEFAULT_PASSWORD: pigsty
+
+  #==============================================================#
+  # Global Parameters
+  #==============================================================#
+  vars:
+
+    #----------------------------------------------#
+    # INFRA
+    #----------------------------------------------#
+    version: v3.7.0
+    admin_ip: 192.168.9.30
+    region: china
+    proxy_env:
+      no_proxy: "localhost,127.0.0.1,10.0.0.0/8,192.168.0.0/16,*.pigsty,*.aliyun.com,mirrors.*,*.myqcloud.com,*.tsinghua.edu.cn"
+
+    # --- Domain Configuration ---
+    infra_portal:
+      home         : { domain: h.bhn.pg }
+      grafana      : { domain: g.bhn.pg ,endpoint: "${admin_ip}:3000" , websocket: true }
+      prometheus   : { domain: p.bhn.pg ,endpoint: "${admin_ip}:9058" }
+      alertmanager : { domain: a.bhn.pg ,endpoint: "${admin_ip}:9059" }
+      blackbox     : { endpoint: "${admin_ip}:9115" }
+      loki         : { endpoint: "${admin_ip}:3100" }
+      pgadmin      : { domain: adm.bhn.pg ,endpoint: "${admin_ip}:8885" }
+      minio        : { domain: m.bhn.pg ,endpoint: "192.168.9.24:9001" ,scheme: http ,websocket: true }
+
+    #----------------------------------------------#
+    # PASSWORD
+    #----------------------------------------------#
+    grafana_admin_password: pigsty
+    pg_admin_password: 'D[imon]3Edb.DBA'
+    pg_monitor_password: 'D[imon]3Edb.Monitor'
+    pg_replication_password: 'D[imon]3Edb.Replicator'
+    patroni_password: 'D[imon]3Edb.API'
+    haproxy_admin_password: pigsty
+    minio_secret_key: minioadmin
+
+    #----------------------------------------------#
+    # NODE
+    #----------------------------------------------#
+    nodename_overwrite: false
+    node_tune: oltp
+    node_etc_hosts: [ '192.168.9.30 192.168.9.25 h.bhn.pg a.bhn.pg p.bhn.pg g.bhn.pg m.bhn.pg', '192.168.9.24 m.bhn.pg' ]
+    node_repo_modules: 'node,infra,pgsql'
+    node_repo_remove: true
+
+    #----------------------------------------------#
+    # PGSQL
+    #----------------------------------------------#
+    pg_version: 17
+    pg_locale: C.UTF-8                  # overwrite default C local
+    pg_lc_collate: C.UTF-8              # overwrite default C lc_collate
+    pg_lc_ctype: C.UTF-8                # overwrite default C lc_ctype
+
+    pg_conf: oltp.yml
+    pg_safeguard: false
+    pg_packages: [ pgsql-main, pgsql-common ]
+
+    #----------------------------------------------#
+    # BACKUP
+    #----------------------------------------------#
+    # Configure MinIO as the backup repository (Recommended)
+    pgbackrest_method: minio
+    
+    # Define MinIO users (ensures pgbackrest user exists)
+    minio_users:
+      - { access_key: pgbackrest ,secret_key: 'D[imon]3Edb.Backup' ,policy: readwrite }
+
+    pgbackrest_repo:
+      minio:
+        type: s3
+        s3_endpoint: m.bhn.pg
+        s3_region: cn-north-1
+        s3_bucket: pgsql
+        s3_key: pgbackrest
+        s3_key_secret: 'D[imon]3Edb.Backup'
+        s3_uri_style: path
+        path: /pgbackrest
+        storage_port: 9000
+        storage_ca_file: /etc/pki/ca.crt
